@@ -99,6 +99,84 @@ llm = LLM("Qwen/Qwen3-0.6B")
 llm.collective_rpc("reload_weights", kwargs={"weights_iterator": weights_iterator})
 ```
 
+### Updating to a new HuggingFace revision
+
+If you are serving a model pulled from the HuggingFace Hub, you can repoint a
+running engine at a newer revision (branch, tag, or commit id) and reload its
+weights in place -- no restart, no CUDA graph recapture, and the KV/prefix cache
+is preserved. The recipe is `update_config` (to set `model_config.revision`)
+followed by `reload_weights` (which downloads that revision's weights and copies
+them into the existing tensors). Note that `reload_weights(weights_path=...)`
+overrides the model *path* but not the revision, which is why the `update_config`
+step is required here.
+
+!!! warning
+    In-place reload only swaps weight **tensors**. It is safe only when the new
+    revision is **architecturally identical** to the running one (same
+    shapes/dtype/quantization, vocab size, layer count, `max_model_len`) -- e.g. a
+    re-trained or fine-tuned snapshot of the same model. A revision that changes
+    architecture or tensor shapes still requires a restart. The **tokenizer is not
+    reloaded**, so `tokenizer_revision` changes do not take effect. If the new
+    revision's tensors do not match, you will see a load-time error or a
+    `Following weights were not loaded from checkpoint` warning.
+
+#### Offline (`LLM`)
+
+```python
+from vllm import LLM
+
+llm = LLM(model="Qwen/Qwen3-0.6B", revision="<old_rev>")
+
+# Pause scheduling so nothing is in flight during the swap.
+llm.sleep(level=0)
+
+# Repoint at the new revision and reload its weights in place.
+llm.collective_rpc(
+    "update_config", args=({"model_config": {"revision": "<new_rev>"}},)
+)
+llm.collective_rpc("reload_weights")
+
+# Resume scheduling.
+llm.wake_up()
+```
+
+A complete runnable script is at
+[examples/features/reload_revision/reload_revision_offline.py](../../examples/features/reload_revision/reload_revision_offline.py).
+
+#### Online (running OpenAI API server)
+
+The same flow works against a live server using its development endpoints. Start
+the server with `VLLM_SERVER_DEV_MODE=1` to enable them:
+
+```bash
+VLLM_SERVER_DEV_MODE=1 vllm serve Qwen/Qwen3-0.6B --revision <old_rev>
+```
+
+!!! warning "Security"
+    Development endpoints (`/sleep`, `/wake_up`, `/collective_rpc`, ...) must
+    **not** be enabled in production. Enabling them lets any caller invoke
+    arbitrary worker methods.
+
+Then drive the swap over HTTP:
+
+```bash
+# 1. Pause scheduling and abort in-flight requests.
+curl -X POST "http://localhost:8000/sleep?level=0&mode=abort"
+
+# 2. Repoint at the new revision.
+curl -X POST http://localhost:8000/collective_rpc \
+    -H "Content-Type: application/json" \
+    -d '{"method": "update_config", "args": [{"model_config": {"revision": "<new_rev>"}}]}'
+
+# 3. Reload the new revision's weights in place.
+curl -X POST http://localhost:8000/collective_rpc \
+    -H "Content-Type: application/json" \
+    -d '{"method": "reload_weights"}'
+
+# 4. Resume scheduling.
+curl -X POST http://localhost:8000/wake_up
+```
+
 ### Low Level `layerwise` API
 
 [layerwise.py](../../vllm/model_executor/model_loader/reload/layerwise.py) Implements the following functions to execute its lifecycle:

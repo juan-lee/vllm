@@ -74,6 +74,12 @@ llm.wake_up(tags=["weights"])
 llm.wake_up(tags=["kv_cache"])
 ```
 
+!!! tip
+    To update a model that was loaded from the HuggingFace Hub to a newer
+    revision in place (without restarting), combine sleep/wake with
+    `update_config` + `reload_weights`. See
+    [Updating to a new HuggingFace revision](../training/layerwise.md#updating-to-a-new-huggingface-revision).
+
 ### Online Serving
 
 To enable sleep mode in a vLLM server you need to initialize it with the flag `VLLM_SERVER_DEV_MODE=1` and pass `--enable-sleep-mode` to the vLLM server.
